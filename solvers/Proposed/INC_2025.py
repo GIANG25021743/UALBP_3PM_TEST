@@ -172,7 +172,9 @@ def get_cnf_insatance(n, m, c, T, W, precedence_relations, vpool,
 
         cnf.append([-S(j, lastime), -Q(j, lastime - 1)]) #cse 11-a
         cnf.append([Q(j, lastime - 1), S(j, lastime)]) #cse 11-b
-    
+        if lastime == 0:
+            cnf.append([S(j,lastime)])
+
         for t in range(lastime + 1, c):
             cnf.append([-S(j, t)])
             

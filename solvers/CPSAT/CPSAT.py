@@ -8,8 +8,8 @@ from google.protobuf import text_format
 import numpy as np
 from math import ceil,floor,log2
 
-# Time limit for solving (7200 seconds as per experimental setup)
-CUTOFF = 7200
+# Time limit for solving (seconds)
+CUTOFF = 3600
 
 def status_to_string(status):
     """Convert CP-SAT solver status to human-readable string."""

@@ -7,7 +7,7 @@ import gurobipy as gp
 from gurobipy import GRB
 
 
-TIME_LIMIT = 7200
+TIME_LIMIT = int(os.environ.get("SOLVER_TIME_LIMIT", "3600"))
 
 
 def write_csv_result(input_path, n, m, c, model, status, objective, elapsed):
