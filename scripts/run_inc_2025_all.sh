@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Run INC_2025 on every .3pm benchmark with a 3600-second limit per file.
+# Run INC_2025 on every .3pm benchmark with time and memory limits per file.
 
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-BENCHMARK_DIR="$ROOT_DIR/benchmarks"
+BENCHMARK_DIR="$ROOT_DIR/benchmarks/1993"
 SOLVER="$ROOT_DIR/solvers/Proposed/INC_2025.py"
 PYTHON="${PYTHON:-python3}"
 TIME_LIMIT=3600
+MEMORY_LIMIT_KB=$((12 * 1024 * 1024))
 
 if [ ! -d "$BENCHMARK_DIR" ]; then
     echo "Error: Benchmark directory '$BENCHMARK_DIR' not found." >&2
@@ -74,8 +75,23 @@ if [ "${#INSTANCES[@]}" -eq 0 ]; then
     exit 0
 fi
 
+record_incomplete_result() {
+    local INSTANCE="$1"
+    local ELAPSED="$2"
+    local STATUS="$3"
+
+    "$PYTHON" "$SCRIPT_DIR/record_incomplete_result.py" \
+        inc_2025 "$INSTANCE" "$RESULT_CSV" "$STATUS" "$ELAPSED"
+}
+
 FAILURES=0
-echo "Found ${#INSTANCES[@]} benchmark(s) to run; time limit is ${TIME_LIMIT}s per file."
+echo "Found ${#INSTANCES[@]} benchmark(s) to run; time limit is ${TIME_LIMIT}s and memory limit is 4 GiB per file."
+
+if ! RUN_LOG="$(mktemp)"; then
+    echo "Error: Could not create a temporary solver log." >&2
+    exit 1
+fi
+trap 'rm -f -- "$RUN_LOG"' EXIT
 
 for INSTANCE in "${INSTANCES[@]}"; do
     echo ""
@@ -83,12 +99,33 @@ for INSTANCE in "${INSTANCES[@]}"; do
     echo "Running INC_2025 on $(basename "$INSTANCE")"
     echo "========================================"
 
-    if timeout --signal=KILL "${TIME_LIMIT}s" "$PYTHON" "$SOLVER" "$INSTANCE"; then
+    RUN_START=$SECONDS
+    if (
+        ulimit -v "$MEMORY_LIMIT_KB" || exit
+        set -o pipefail
+        PYTHONUNBUFFERED=1 timeout --signal=KILL "${TIME_LIMIT}s" \
+            "$PYTHON" "$SOLVER" "$INSTANCE" 2>&1 | tee "$RUN_LOG"
+    ); then
         echo "Completed: $(basename "$INSTANCE")"
     else
         STATUS=$?
-        if [ "$STATUS" -eq 124 ] || [ "$STATUS" -eq 137 ]; then
+        ELAPSED=$((SECONDS - RUN_START))
+        if [ "$STATUS" -eq 124 ] || {
+            [ "$STATUS" -eq 137 ] && [ "$ELAPSED" -ge "$((TIME_LIMIT - 1))" ]
+        }; then
             echo "TIMEOUT after ${TIME_LIMIT}s: $(basename "$INSTANCE")" >&2
+            if ! record_incomplete_result "$INSTANCE" "$ELAPSED" "TIMEOUT"; then
+                echo "Error: Could not record timeout for $(basename "$INSTANCE")." >&2
+                FAILURES=$((FAILURES + 1))
+            fi
+        elif [ "$STATUS" -eq 137 ] || grep -Eiq \
+            "MemoryError|out[ -]?of[ -]?memory|memory (limit|exhausted)|cannot allocate memory|failed to allocate|insufficient memory" \
+            "$RUN_LOG"; then
+            echo "MEMORY LIMIT: $(basename "$INSTANCE")" >&2
+            if ! record_incomplete_result "$INSTANCE" "$ELAPSED" "MEMORY_LIMIT"; then
+                echo "Error: Could not record memory failure for $(basename "$INSTANCE")." >&2
+            fi
+            FAILURES=$((FAILURES + 1))
         else
             echo "Error (exit code $STATUS): $(basename "$INSTANCE")" >&2
             FAILURES=$((FAILURES + 1))

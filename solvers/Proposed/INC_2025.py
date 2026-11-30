@@ -159,7 +159,10 @@ def get_cnf_insatance(n, m, c, T, W, precedence_relations, vpool,
                 cnf.append([-R(j, k), R(j, k - 1), O(j, 2 * m - k + 1)])  # cse 5-b
             cnf.append([-O(j, 1), -R(j, 2 * m - 1)]) #cse 5-c
             cnf.append([O(j, 1), R(j, 2 * m - 1)]) #cse 5-d
-            
+        if m == 1:
+            cnf.append([-X(j, 1), -O(j, 1)])
+            cnf.append([X(j, 1), O(j, 1)]) 
+    
         # Eq. (4)-(5): Each task has exactly one start time
         cnf.append([-Q(j, 0), S(j, 0)]) #cse 7-a
         cnf.append([Q(j, 0), -S(j, 0)]) #cse 7-b

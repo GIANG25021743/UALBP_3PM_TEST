@@ -1,40 +1,33 @@
 #!/usr/bin/env bash
-# Run SAT solvers on every .3pm benchmark, or on one specified instance.
-# When all solvers are selected, the 3600-second case budget is split equally.
+# Run Cadical-STR on every .3pm benchmark, or on one specified instance.
 # Usage:
-#   bash scripts/run_sat.sh [path_to_3pm_file|all] [solver]
+#   bash scripts/run_sat.sh [path_to_3pm_file_under_benchmarks/1993|all]
 
 set -u
 
 PYTHON="${PYTHON:-python3}"
 TIME_LIMIT=3600
+MEMORY_LIMIT_KB=$((12 * 1024 * 1024))
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-BENCHMARK_DIR="$ROOT_DIR/benchmarks"
+BENCHMARK_DIR="$ROOT_DIR/benchmarks/1993"
 SOLVER_DIR="$ROOT_DIR/solvers/SAT_based"
-SOLVERS=(
-    "cadical-str:Cadical-STR.py"
-    "cadical-bs-e:Cadical-BS-E.py"
-    "cadical-bs-i:Cadical-BS-I.py"
-    "cadical-su-e:Cadical-SU-E.py"
-    "cadical-su-i:Cadical-SU-I.py"
-    "maplesat-str:Maplesat-STR.py"
-    "maplesat-bs-e:Maplesat-BS-E.py"
-    "maplesat-bs-i:Maplesat-BS-I.py"
-    "maplesat-su-e:Maplesat-SU-E.py"
-    "maplesat-su-i:Maplesat-SU-I.py"
-)
+SOLVER_NAME="Cadical-STR"
+SOLVER_FILE="Cadical-STR.py"
+RESULT_CSV="$ROOT_DIR/result/${SOLVER_NAME}_results.csv"
 
-if [ "$#" -gt 2 ]; then
-    echo "Usage: bash scripts/run_sat.sh [path_to_3pm_file|all] [solver]" >&2
+if [ "$#" -gt 1 ]; then
+    echo "Usage: bash scripts/run_sat.sh [path_to_3pm_file_under_benchmarks/1993|all]" >&2
     exit 1
 fi
 
+if [ ! -d "$BENCHMARK_DIR" ]; then
+    echo "Error: Benchmark directory '$BENCHMARK_DIR' not found." >&2
+    exit 1
+fi
+BENCHMARK_DIR="$(cd "$BENCHMARK_DIR" && pwd -P)"
+
 if [ "$#" -eq 0 ] || [ "${1:-}" = "all" ]; then
-    if [ ! -d "$BENCHMARK_DIR" ]; then
-        echo "Error: Benchmark directory '$BENCHMARK_DIR' not found." >&2
-        exit 1
-    fi
     mapfile -d '' INSTANCES < <(
         find "$BENCHMARK_DIR" -type f -name '*.3pm' -print0 | sort -zV
     )
@@ -43,7 +36,17 @@ else
         echo "Error: Instance file '$1' not found." >&2
         exit 1
     fi
-    INSTANCES=("$1")
+    if ! INSTANCE_PATH="$(realpath -e -- "$1")"; then
+        echo "Error: Could not resolve instance file '$1'." >&2
+        exit 1
+    fi
+    case "$INSTANCE_PATH" in
+        "$BENCHMARK_DIR"/*) INSTANCES=("$INSTANCE_PATH") ;;
+        *)
+            echo "Error: Instance file must be inside '$BENCHMARK_DIR'." >&2
+            exit 1
+            ;;
+    esac
 fi
 
 if [ "${#INSTANCES[@]}" -eq 0 ]; then
@@ -51,86 +54,72 @@ if [ "${#INSTANCES[@]}" -eq 0 ]; then
     exit 1
 fi
 
-SELECTED_SOLVER="${2:-}"
-if [ -n "$SELECTED_SOLVER" ]; then
-    FOUND=0
-    for entry in "${SOLVERS[@]}"; do
-        if [ "${entry%%:*}" = "$SELECTED_SOLVER" ]; then
-            SELECTED_SOLVERS=("$entry")
-            FOUND=1
-            break
-        fi
-    done
-    if [ "$FOUND" -eq 0 ]; then
-        echo "Unknown solver: $SELECTED_SOLVER" >&2
-        echo "Available: ${SOLVERS[*]%%:*}" >&2
-        exit 1
-    fi
-else
-    SELECTED_SOLVERS=("${SOLVERS[@]}")
-fi
-
-if [ "${#SELECTED_SOLVERS[@]}" -eq 1 ]; then
-    SOLVER_LIMIT=$TIME_LIMIT
-else
-    SOLVER_LIMIT=$((TIME_LIMIT / ${#SELECTED_SOLVERS[@]}))
-fi
+SOLVER_LIMIT=$TIME_LIMIT
 
 if ! command -v timeout >/dev/null 2>&1; then
     echo "Error: the 'timeout' command is required." >&2
     exit 1
 fi
 
-record_timeout() {
+record_incomplete_result() {
     local instance="$1"
-    local solver_name="$2"
-    local limit="$3"
+    local elapsed="$2"
+    local status="$3"
 
-    PYTHONPATH="$SOLVER_DIR" "$PYTHON" - "$instance" "$solver_name" "$limit" <<'PY'
-import sys
-
-from sat_csv import write_result
-
-input_path, solver_name, elapsed = sys.argv[1:]
-with open(input_path, "r", encoding="utf-8") as file:
-    lines = [line.strip() for line in file if line.strip()]
-header = next(line for line in lines if not line.startswith("c"))
-n, m, c = map(int, header.split())
-write_result(
-    input_path, solver_name, n, m, c, "", "", "", elapsed, "TIMEOUT"
-)
-PY
+    "$PYTHON" "$SCRIPT_DIR/record_incomplete_result.py" \
+        sat "$instance" "$RESULT_CSV" "$status" "$elapsed"
 }
 
 FAILURES=0
-echo "Found ${#INSTANCES[@]} benchmark(s); maximum total time is ${TIME_LIMIT}s per file."
+echo "Found ${#INSTANCES[@]} benchmark(s); running $SOLVER_NAME with a ${TIME_LIMIT}s time limit and 4 GiB memory limit per file."
+
+if ! RUN_LOG="$(mktemp)"; then
+    echo "Error: Could not create a temporary solver log." >&2
+    exit 1
+fi
+trap 'rm -f -- "$RUN_LOG"' EXIT
 
 for INSTANCE in "${INSTANCES[@]}"; do
     echo ""
     echo "========================================"
-    echo "Running SAT solvers on $(basename "$INSTANCE")"
+    echo "Running $SOLVER_NAME on $(basename "$INSTANCE")"
     echo "========================================"
 
-    for entry in "${SELECTED_SOLVERS[@]}"; do
-        solver_name="${entry%%:*}"
-        solver_file="${entry#*:}"
-        echo "Running $solver_name (limit ${SOLVER_LIMIT}s)"
+    echo "Running $SOLVER_NAME (limit ${SOLVER_LIMIT}s)"
+    RUN_START=$SECONDS
+    if (
+        ulimit -v "$MEMORY_LIMIT_KB" || exit
+        set -o pipefail
+        PYTHONUNBUFFERED=1 timeout --signal=KILL "${SOLVER_LIMIT}s" \
+            "$PYTHON" "$SOLVER_DIR/$SOLVER_FILE" "$INSTANCE" 2>&1 |
+            tee "$RUN_LOG"
+    ); then
+        continue
+    else
+        STATUS=$?
+    fi
 
-        if timeout --signal=KILL "${SOLVER_LIMIT}s" \
-            "$PYTHON" "$SOLVER_DIR/$solver_file" "$INSTANCE"; then
-            continue
-        else
-            STATUS=$?
-        fi
-
-        if [ "$STATUS" -eq 124 ] || [ "$STATUS" -eq 137 ]; then
-            echo "TIMEOUT: $solver_name on $(basename "$INSTANCE")" >&2
-            record_timeout "$INSTANCE" "$solver_name" "$SOLVER_LIMIT"
-        else
-            echo "Error (exit code $STATUS): $solver_name on $(basename "$INSTANCE")" >&2
+    ELAPSED=$((SECONDS - RUN_START))
+    if [ "$STATUS" -eq 124 ] || {
+        [ "$STATUS" -eq 137 ] && [ "$ELAPSED" -ge "$((SOLVER_LIMIT - 1))" ]
+    }; then
+        echo "TIMEOUT: $SOLVER_NAME on $(basename "$INSTANCE")" >&2
+        if ! record_incomplete_result "$INSTANCE" "$ELAPSED" "TIMEOUT"; then
+            echo "Error: Could not record timeout for $(basename "$INSTANCE")." >&2
             FAILURES=$((FAILURES + 1))
         fi
-    done
+    elif [ "$STATUS" -eq 137 ] || grep -Eiq \
+        "MemoryError|out[ -]?of[ -]?memory|memory (limit|exhausted)|cannot allocate memory|failed to allocate|insufficient memory" \
+        "$RUN_LOG"; then
+        echo "MEMORY LIMIT: $SOLVER_NAME on $(basename "$INSTANCE")" >&2
+        if ! record_incomplete_result "$INSTANCE" "$ELAPSED" "MEMORY_LIMIT"; then
+            echo "Error: Could not record memory failure for $(basename "$INSTANCE")." >&2
+        fi
+        FAILURES=$((FAILURES + 1))
+    else
+        echo "Error (exit code $STATUS): $SOLVER_NAME on $(basename "$INSTANCE")" >&2
+        FAILURES=$((FAILURES + 1))
+    fi
 done
 
 echo ""
