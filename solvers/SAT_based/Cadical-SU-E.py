@@ -102,6 +102,7 @@ def get_cnf_insatance(n, m, c, T, W, precedence_relations, vpool, ub,
         cnf: CNF formula with all constraints
     """
     cnf = CNF()
+    nb_E = ceil(log2(ub + 1))
 
     if not precedence_constraint:
         precedence_relations = []

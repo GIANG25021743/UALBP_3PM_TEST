@@ -31,15 +31,22 @@ def result_row(kind, input_path, solver, elapsed, status):
         })
     elif kind == "maxsat":
         fields = [
-            "input_file", "wcnf_file", "status", "cost", "model_size",
+            "Inputfile", "n", "m", "c", "variables", "clauses",
+            "besvalue", "time", "status", "wcnf_file", "cost", "model_size",
             "encoding_time_seconds", "solve_time_seconds", "encoder_output"
         ]
-        row = {
-            "input_file": inputfile,
-            "wcnf_file": "",
+        n, m, c = read_dimensions(input_path)
+        row = dict.fromkeys(fields, "")
+        row.update({
+            "Inputfile": inputfile,
+            "n": n,
+            "m": m,
+            "c": c,
+            "time": elapsed,
             "status": status,
+            "wcnf_file": "",
             "cost": "",
-            "model_size": 0,
+            "model_size": "",
             "encoding_time_seconds": "",
             "solve_time_seconds": elapsed,
             "encoder_output": (
@@ -47,7 +54,7 @@ def result_row(kind, input_path, solver, elapsed, status):
                 if status == "MEMORY_LIMIT"
                 else "Timed out before the solver could write its result."
             ),
-        }
+        })
     elif kind == "ilp":
         fields = [
             "Inputfile", "solver", "n", "m", "c", "variables",
