@@ -84,18 +84,78 @@ record_incomplete_result() {
         "$status" "$elapsed"
 }
 
+result_has_task() {
+    local result_name="$1"
+    local instance="$2"
+    local wcnf_file="$3"
+    local allow_empty_wcnf="$4"
+
+    "$PYTHON" - \
+        "$ROOT_DIR/result/$(basename "$result_name")" \
+        "$(basename "$instance")" "$wcnf_file" "$allow_empty_wcnf" <<'PY'
+import csv
+import os
+import sys
+
+result_path, input_file, wcnf_file, allow_empty_wcnf = sys.argv[1:]
+try:
+    if not os.path.exists(result_path) or os.path.getsize(result_path) == 0:
+        sys.exit(1)
+    with open(result_path, newline="", encoding="utf-8") as file:
+        reader = csv.DictReader(file)
+        required_fields = {"input_file", "wcnf_file"}
+        if not required_fields.issubset(reader.fieldnames or []):
+            raise ValueError("CSV is missing required columns")
+        for row in reader:
+            if row["input_file"] != input_file:
+                continue
+            if row["wcnf_file"] == wcnf_file or (
+                allow_empty_wcnf == "1" and not row["wcnf_file"]
+            ):
+                sys.exit(0)
+except (OSError, UnicodeError, csv.Error, ValueError) as error:
+    print(
+        "Error: Could not read result CSV {!r}: {}".format(result_path, error),
+        file=sys.stderr,
+    )
+    sys.exit(2)
+
+sys.exit(1)
+PY
+}
+
 run_solver() {
     local instance="$1"
     local solver_script="$2"
     local result_name="$3"
     local limit="$4"
     local solver_name
+    local wcnf_file
+    local allow_empty_wcnf
     local run_start
     local elapsed
     local status
     local -a solver_command
 
     solver_name="$(basename "$solver_script" .py)"
+    case "$solver_script" in
+        run_E.py) wcnf_file="enhanced.wcnf" ;;
+        run_I.py) wcnf_file="inaugural.wcnf" ;;
+    esac
+    allow_empty_wcnf=1
+    if [ "$FORMULATION" = "both" ] && [ -n "$RESULT_NAME" ]; then
+        allow_empty_wcnf=0
+    fi
+
+    if result_has_task "$result_name" "$instance" "$wcnf_file" "$allow_empty_wcnf"; then
+        echo "Already recorded $solver_name on $(basename "$instance"); skipping."
+        return 0
+    else
+        status=$?
+        if [ "$status" -ne 1 ]; then
+            return "$status"
+        fi
+    fi
 
     echo "Running $solver_name on $(basename "$instance") (limit ${limit}s)"
     solver_command=("$PYTHON" "$SOLVER_DIR/$solver_script" "$instance")
